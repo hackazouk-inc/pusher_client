@@ -17,6 +17,7 @@ class PusherService: MChannel {
     static let PRESENCE_PREFIX = "presence-"
     
     private var _pusherInstance: Pusher!
+    private var _authRequestBuilder: AuthRequestBuilder?
     private var bindedEvents = Dictionary<String, String>()
     
     struct Utils {
@@ -46,6 +47,8 @@ class PusherService: MChannel {
                 self.disconnect(result: result)
             case "getSocketId":
                 self.getSocketId(result: result)
+            case "setAuthHeaders":
+                self.setAuthHeaders(call, result: result)
             case "subscribe":
                 self.subscribe(call, result: result)
             case "unsubscribe":
@@ -74,8 +77,10 @@ class PusherService: MChannel {
             Utils.enableLogging = pusherArgs.initArgs.enableLogging
             
             if(_pusherInstance == nil) {
+                _authRequestBuilder = pusherArgs.pusherOptions.auth.map { AuthRequestBuilder(pusherAuth: $0) }
+
                 let pusherOptions = PusherClientOptions(
-                    authMethod: pusherArgs.pusherOptions.auth == nil ? .noMethod : AuthMethod.authRequestBuilder(authRequestBuilder: AuthRequestBuilder(pusherAuth: pusherArgs.pusherOptions.auth!)),
+                    authMethod: _authRequestBuilder == nil ? .noMethod : AuthMethod.authRequestBuilder(authRequestBuilder: _authRequestBuilder!),
                     host: pusherArgs.pusherOptions.cluster != nil ? .cluster(pusherArgs.pusherOptions.cluster!) : .host(pusherArgs.pusherOptions.host),
                     port: pusherArgs.pusherOptions.encrypted ? pusherArgs.pusherOptions.wssPort : pusherArgs.pusherOptions.wsPort,
                     useTLS: pusherArgs.pusherOptions.encrypted,
@@ -89,9 +94,12 @@ class PusherService: MChannel {
                 _pusherInstance.connection.pongResponseTimeoutInterval = Double(pusherArgs.pusherOptions.pongTimeout) / 1000
                 _pusherInstance.connection.delegate = ConnectionListener.default
                 Utils.debugLog(msg: "Pusher initialized")
-                
-                result(nil)
+            } else if let auth = pusherArgs.pusherOptions.auth {
+                // The native client outlives the Dart one, so apply the new headers.
+                _authRequestBuilder?.pusherAuth.headers = auth.headers
             }
+            
+            result(nil)
         } catch let err {
             Utils.errorLog(msg: err.localizedDescription)
             result(FlutterError(code: "INIT_ERROR", message: err.localizedDescription, details: err))
@@ -112,6 +120,14 @@ class PusherService: MChannel {
     
     func getSocketId(result:@escaping FlutterResult) {
         result(_pusherInstance.connection.socketId)
+    }
+    
+    /**
+     * Replaces the headers sent with every later channel authorization
+     */
+    func setAuthHeaders(_ call:FlutterMethodCall, result:@escaping FlutterResult) {
+        _authRequestBuilder?.pusherAuth.headers = call.arguments as! [String: String]
+        result(nil)
     }
     
     func subscribe(_ call:FlutterMethodCall, result:@escaping FlutterResult) {

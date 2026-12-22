@@ -1,3 +1,8 @@
+## 2.1.0
+
+* MINOR: Added `setAuthHeaders` to replace the auth headers at runtime
+* BUGFIX: Creating a `PusherClient` again now applies its auth headers, and completes on iOS
+
 ## 2.0.0 - August 31, 2021
 
 * Upgraded to null safety [@nizwar](https://github.com/nizwar)

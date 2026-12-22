@@ -29,6 +29,7 @@ const val PRESENCE_PREFIX = "presence-"
 
 class PusherService : MChannel {
     private var _pusherInstance: Pusher? = null
+    private var _authorizer: HttpAuthorizer? = null
 
     companion object {
         var enableLogging: Boolean = false
@@ -53,6 +54,7 @@ class PusherService : MChannel {
                 "connect" -> connect(result)
                 "disconnect" -> disconnect(result)
                 "getSocketId" -> getSocketId(result)
+                "setAuthHeaders" -> setAuthHeaders(call, result)
                 "subscribe" -> subscribe(call, result)
                 "unsubscribe" -> unsubscribe(call, result)
                 "bind" -> bind(call, result)
@@ -94,6 +96,7 @@ class PusherService : MChannel {
                 val authorizer = HttpAuthorizer(endpoint,  encodedConnectionFactory)
                 authorizer.setHeaders(headersMap)
 
+                _authorizer = authorizer
                 pusherOptions.authorizer = authorizer
             }
 
@@ -114,8 +117,22 @@ class PusherService : MChannel {
             _pusherInstance = Pusher(args.getString("appKey"), pusherOptions)
 
             debugLog("Pusher initialized")
+        } else {
+            // The native client outlives the Dart one, so apply the new headers.
+            val auth = args.getJSONObject("pusherOptions").optJSONObject("auth")
+            if (auth != null) {
+                _authorizer?.setHeaders(Gson().fromJson<Map<String, String>>(auth.getString("headers"), Map::class.java))
+            }
         }
 
+        result.success(null)
+    }
+
+    /**
+     * Replaces the headers sent with every later channel authorization
+     */
+    private fun setAuthHeaders(call: MethodCall, result: Result) {
+        _authorizer?.setHeaders(HashMap(call.arguments as Map<String, String>))
         result.success(null)
     }
 

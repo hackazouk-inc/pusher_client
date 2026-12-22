@@ -8,7 +8,8 @@
 import PusherSwiftWithEncryption
 
 class AuthRequestBuilder: AuthRequestBuilderProtocol {
-    let pusherAuth: PusherAuth
+    /// Replaced whenever Dart sets new auth headers.
+    var pusherAuth: PusherAuth
     
     init(pusherAuth: PusherAuth) {
         self.pusherAuth = pusherAuth

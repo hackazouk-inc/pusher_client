@@ -191,6 +191,12 @@ PusherOptions options = PusherOptions(
 PusherClient pusher = PusherClient(YOUR_APP_KEY, options);
 ```
 
+The headers can be replaced later, for example after refreshing the token. Include every header, not only the changed ones:
+
+```dart
+await pusher.setAuthHeaders({'Authorization': 'Bearer $newToken'});
+```
+
 To disable logging and auto connect do this:
 
 ```dart
