@@ -20,6 +20,7 @@ class FlutterPrivateEncryptedChannelEventListener: FlutterBaseChannelEventListen
     override fun onAuthenticationFailure(message: String, e: Exception) {
         errorLog(message)
         if(enableLogging) e.printStackTrace()
+        PusherService.onAuthenticationFailure?.invoke()
     }
 
     override fun onSubscriptionSucceeded(channelName: String) {

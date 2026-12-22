@@ -191,7 +191,7 @@ PusherOptions options = PusherOptions(
 PusherClient pusher = PusherClient(YOUR_APP_KEY, options);
 ```
 
-The headers can be replaced later, for example after refreshing the token. Include every header, not only the changed ones:
+The headers can be replaced later, for example after refreshing the token. Include every header, not only the changed ones. Channels that were rejected with the previous headers are subscribed to again:
 
 ```dart
 await pusher.setAuthHeaders({'Authorization': 'Bearer $newToken'});

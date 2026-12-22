@@ -90,7 +90,8 @@ class PusherClient extends StreamHandler {
   ///
   /// The new [headers] are used by every channel authorization from now on,
   /// including those made when the connection is re-established. Channels that
-  /// are already subscribed aren't affected.
+  /// were rejected with the previous headers are subscribed to again. Channels
+  /// that are already subscribed aren't affected.
   Future<void> setAuthHeaders(Map<String, String> headers) async {
     await _channel.invokeMethod('setAuthHeaders', headers);
   }

@@ -10,7 +10,14 @@ import PusherSwiftWithEncryption
 class ConnectionListener: PusherDelegate {
     static let `default`: ConnectionListener = ConnectionListener()
     
+    /// Called with the channel name when its authorization fails, on any thread.
+    var onSubscriptionFailed: ((String) -> Void)?
+    
     private init(){}
+    
+    func failedToSubscribeToChannel(name: String, response: URLResponse?, data: String?, error: NSError?) {
+        onSubscriptionFailed?(name)
+    }
     
     func changedConnectionState(from old: ConnectionState, to new: ConnectionState) {
         do {

@@ -1,6 +1,6 @@
 ## 2.1.0
 
-* MINOR: Added `setAuthHeaders` to replace the auth headers at runtime
+* MINOR: Added `setAuthHeaders` to replace the auth headers at runtime, which also resubscribes the channels rejected with the previous ones
 * BUGFIX: Creating a `PusherClient` again now applies its auth headers, and completes on iOS
 
 ## 2.0.0 - August 31, 2021
