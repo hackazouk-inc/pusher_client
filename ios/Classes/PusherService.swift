@@ -17,6 +17,10 @@ class PusherService: MChannel {
     static let PRESENCE_PREFIX = "presence-"
     
     private var _pusherInstance: Pusher!
+    private var _authRequestBuilder: AuthRequestBuilder?
+    /// The channels that Dart is subscribed to.
+    private var _subscribedChannels = Set<String>()
+    private var _rejectedChannels = Set<String>()
     private var bindedEvents = Dictionary<String, String>()
     
     struct Utils {
@@ -46,6 +50,8 @@ class PusherService: MChannel {
                 self.disconnect(result: result)
             case "getSocketId":
                 self.getSocketId(result: result)
+            case "setAuthHeaders":
+                self.setAuthHeaders(call, result: result)
             case "subscribe":
                 self.subscribe(call, result: result)
             case "unsubscribe":
@@ -74,8 +80,10 @@ class PusherService: MChannel {
             Utils.enableLogging = pusherArgs.initArgs.enableLogging
             
             if(_pusherInstance == nil) {
+                _authRequestBuilder = pusherArgs.pusherOptions.auth.map { AuthRequestBuilder(pusherAuth: $0) }
+
                 let pusherOptions = PusherClientOptions(
-                    authMethod: pusherArgs.pusherOptions.auth == nil ? .noMethod : AuthMethod.authRequestBuilder(authRequestBuilder: AuthRequestBuilder(pusherAuth: pusherArgs.pusherOptions.auth!)),
+                    authMethod: _authRequestBuilder == nil ? .noMethod : AuthMethod.authRequestBuilder(authRequestBuilder: _authRequestBuilder!),
                     host: pusherArgs.pusherOptions.cluster != nil ? .cluster(pusherArgs.pusherOptions.cluster!) : .host(pusherArgs.pusherOptions.host),
                     port: pusherArgs.pusherOptions.encrypted ? pusherArgs.pusherOptions.wssPort : pusherArgs.pusherOptions.wsPort,
                     useTLS: pusherArgs.pusherOptions.encrypted,
@@ -88,10 +96,20 @@ class PusherService: MChannel {
                 _pusherInstance.connection.maxReconnectGapInSeconds = Double(pusherArgs.pusherOptions.maxReconnectGapInSeconds)
                 _pusherInstance.connection.pongResponseTimeoutInterval = Double(pusherArgs.pusherOptions.pongTimeout) / 1000
                 _pusherInstance.connection.delegate = ConnectionListener.default
+                ConnectionListener.default.onSubscriptionFailed = { [weak self] channelName in
+                    DispatchQueue.main.async {
+                        self?._rejectedChannels.insert(channelName)
+                        self?.resubscribeRejectedChannels()
+                    }
+                }
                 Utils.debugLog(msg: "Pusher initialized")
-                
-                result(nil)
+            } else if let auth = pusherArgs.pusherOptions.auth {
+                // The native client outlives the Dart one, so apply the new headers.
+                _authRequestBuilder?.setHeaders(auth.headers)
+                resubscribeRejectedChannels()
             }
+            
+            result(nil)
         } catch let err {
             Utils.errorLog(msg: err.localizedDescription)
             result(FlutterError(code: "INIT_ERROR", message: err.localizedDescription, details: err))
@@ -114,10 +132,44 @@ class PusherService: MChannel {
         result(_pusherInstance.connection.socketId)
     }
     
+    /**
+     * Replaces the headers sent with every later channel authorization, and
+     * subscribes again to the channels that were rejected with the old ones
+     */
+    func setAuthHeaders(_ call:FlutterMethodCall, result:@escaping FlutterResult) {
+        _authRequestBuilder?.setHeaders(call.arguments as! [String: String])
+        resubscribeRejectedChannels()
+        result(nil)
+    }
+    
+    /**
+     * The client only retries a rejected channel when it reconnects, so do it as
+     * soon as the headers change. Each channel is tried once per change.
+     */
+    private func resubscribeRejectedChannels() {
+        for channelName in _rejectedChannels {
+            guard _authRequestBuilder?.isOutdated(channelName: channelName) == true else { continue }
+            _rejectedChannels.remove(channelName)
+            
+            guard _subscribedChannels.contains(channelName),
+                let channel = _pusherInstance.connection.channels.find(name: channelName),
+                !channel.subscribed else { continue }
+            
+            // Returns the existing channel, so its event bindings are kept.
+            if(channelName.starts(with: PusherService.PRESENCE_PREFIX)) {
+                _ = _pusherInstance.subscribeToPresenceChannel(channelName: channelName)
+            } else {
+                _ = _pusherInstance.subscribe(channelName)
+            }
+            Utils.debugLog(msg: "Resubscribing: \(channelName)")
+        }
+    }
+    
     func subscribe(_ call:FlutterMethodCall, result:@escaping FlutterResult) {
         let channelMap = call.arguments as! [String: String]
         let channelName: String = channelMap["channelName"]!
         var channel: PusherChannel
+        _subscribedChannels.insert(channelName)
         
         if(!channelName.starts(with: PusherService.PRESENCE_PREFIX)) {
             channel = _pusherInstance.subscribe(channelName)
@@ -140,6 +192,8 @@ class PusherService: MChannel {
         let channelMap = call.arguments as! [String: String]
         let channelName: String = channelMap["channelName"]!
         
+        _subscribedChannels.remove(channelName)
+        _rejectedChannels.remove(channelName)
         _pusherInstance.unsubscribe(channelName)
         Utils.debugLog(msg: "Unsubscribed: \(channelName)")
         
