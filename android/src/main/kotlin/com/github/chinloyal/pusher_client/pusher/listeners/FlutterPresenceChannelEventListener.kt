@@ -42,6 +42,7 @@ class FlutterPresenceChannelEventListener: FlutterBaseChannelEventListener(), Pr
     override fun onAuthenticationFailure(message: String, e: Exception) {
         PusherService.errorLog(message)
         if(PusherService.enableLogging) e.printStackTrace()
+        PusherService.onAuthenticationFailure?.invoke()
     }
 
     override fun onSubscriptionSucceeded(channelName: String) {

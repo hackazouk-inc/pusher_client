@@ -1,5 +1,7 @@
 package com.github.chinloyal.pusher_client.pusher
 
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import com.github.chinloyal.pusher_client.core.contracts.MChannel
 import com.github.chinloyal.pusher_client.core.utils.JsonEncodedConnectionFactory
@@ -7,8 +9,8 @@ import com.github.chinloyal.pusher_client.pusher.listeners.*
 import com.google.gson.Gson
 import com.pusher.client.Pusher
 import com.pusher.client.PusherOptions
+import com.pusher.client.channel.Channel
 import com.pusher.client.connection.ConnectionState
-import com.pusher.client.util.HttpAuthorizer
 import com.pusher.client.util.UrlEncodedConnectionFactory
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.EventChannel
@@ -29,10 +31,17 @@ const val PRESENCE_PREFIX = "presence-"
 
 class PusherService : MChannel {
     private var _pusherInstance: Pusher? = null
+    private var _authorizer: ChannelAuthorizer? = null
+
+    // The events bound to each channel that Dart is subscribed to.
+    private val _boundEvents = mutableMapOf<String, MutableSet<String>>()
 
     companion object {
         var enableLogging: Boolean = false
         var eventSink: EventSink? = null
+
+        // Called on the Pusher thread, after the client has dropped the channel.
+        var onAuthenticationFailure: (() -> Unit)? = null
         fun debugLog(msg: String) {
             if(enableLogging) {
                 Log.d(LOG_TAG, msg)
@@ -47,12 +56,17 @@ class PusherService : MChannel {
     }
 
     override fun register(messenger: BinaryMessenger) {
+        onAuthenticationFailure = {
+            Handler(Looper.getMainLooper()).post { resubscribeRejectedChannels() }
+        }
+
         MethodChannel(messenger, CHANNEL_NAME).setMethodCallHandler { call, result ->
             when (call.method) {
                 "init" ->  init(call, result)
                 "connect" -> connect(result)
                 "disconnect" -> disconnect(result)
                 "getSocketId" -> getSocketId(result)
+                "setAuthHeaders" -> setAuthHeaders(call, result)
                 "subscribe" -> subscribe(call, result)
                 "unsubscribe" -> unsubscribe(call, result)
                 "bind" -> bind(call, result)
@@ -91,9 +105,10 @@ class PusherService : MChannel {
                 val encodedConnectionFactory = if (headersMap.containsValue("application/json"))
                     JsonEncodedConnectionFactory() else UrlEncodedConnectionFactory()
 
-                val authorizer = HttpAuthorizer(endpoint,  encodedConnectionFactory)
+                val authorizer = ChannelAuthorizer(endpoint, encodedConnectionFactory)
                 authorizer.setHeaders(headersMap)
 
+                _authorizer = authorizer
                 pusherOptions.authorizer = authorizer
             }
 
@@ -114,9 +129,72 @@ class PusherService : MChannel {
             _pusherInstance = Pusher(args.getString("appKey"), pusherOptions)
 
             debugLog("Pusher initialized")
+        } else {
+            // The native client outlives the Dart one, so apply the new headers.
+            val auth = args.getJSONObject("pusherOptions").optJSONObject("auth")
+            if (auth != null) {
+                _authorizer?.setHeaders(Gson().fromJson<Map<String, String>>(auth.getString("headers"), Map::class.java))
+                resubscribeRejectedChannels()
+            }
         }
 
         result.success(null)
+    }
+
+    /**
+     * Replaces the headers sent with every later channel authorization, and
+     * subscribes again to the channels that were rejected with the old ones
+     */
+    private fun setAuthHeaders(call: MethodCall, result: Result) {
+        _authorizer?.setHeaders(HashMap(call.arguments as Map<String, String>))
+        resubscribeRejectedChannels()
+        result.success(null)
+    }
+
+    /**
+     * The client drops a channel when its authorization fails, so reconnecting
+     * doesn't bring it back. Each channel is tried once per change of headers.
+     */
+    private fun resubscribeRejectedChannels() {
+        val authorizer = _authorizer ?: return
+        for (channelName in authorizer.outdatedRejections()) {
+            val events = _boundEvents[channelName]
+            if (events == null) {
+                authorizer.forget(channelName)
+                continue
+            }
+
+            // Not dropped yet, onAuthenticationFailure follows once it is.
+            if (findChannel(channelName) != null) continue
+
+            authorizer.forget(channelName)
+            debugLog("Resubscribing: $channelName")
+            try {
+                subscribeTo(channelName, *events.toTypedArray())
+            } catch (e: Exception) {
+                e.message?.let { errorLog(it) }
+            }
+        }
+    }
+
+    private fun findChannel(channelName: String): Channel? = when {
+        channelName.startsWith(PRIVATE_ENCRYPTED_PREFIX) -> _pusherInstance?.getPrivateEncryptedChannel(channelName)
+        channelName.startsWith(PRIVATE_PREFIX) -> _pusherInstance?.getPrivateChannel(channelName)
+        channelName.startsWith(PRESENCE_PREFIX) -> _pusherInstance?.getPresenceChannel(channelName)
+        else -> _pusherInstance?.getChannel(channelName)
+    }
+
+    private fun subscribeTo(channelName: String, vararg events: String) {
+        when {
+            channelName.startsWith(PRIVATE_ENCRYPTED_PREFIX) ->
+                _pusherInstance?.subscribePrivateEncrypted(channelName, FlutterPrivateEncryptedChannelEventListener.instance, *events)
+            channelName.startsWith(PRIVATE_PREFIX) ->
+                _pusherInstance?.subscribePrivate(channelName, FlutterPrivateChannelEventListener.instance, *events)
+            channelName.startsWith(PRESENCE_PREFIX) ->
+                _pusherInstance?.subscribePresence(channelName, FlutterPresenceChannelEventListener.instance, *events)
+            else ->
+                _pusherInstance?.subscribe(channelName, FlutterChannelEventListener.instance, *events)
+        }
     }
 
     private fun connect(result: Result) {
@@ -140,28 +218,9 @@ class PusherService : MChannel {
             val args = JSONObject(src)
             val channelName: String = args.getString("channelName")
 
-            when {
-                channelName.startsWith(PRIVATE_ENCRYPTED_PREFIX) -> {
-                    val channel = _pusherInstance?.getPrivateEncryptedChannel(channelName)
-                    if (channel == null || !channel.isSubscribed)
-                        _pusherInstance?.subscribePrivateEncrypted(channelName, FlutterPrivateEncryptedChannelEventListener.instance)
-                }
-                channelName.startsWith(PRIVATE_PREFIX) -> {
-                    val channel = _pusherInstance?.getPrivateChannel(channelName)
-                    if (channel == null || !channel.isSubscribed)
-                        _pusherInstance?.subscribePrivate(channelName, FlutterPrivateChannelEventListener.instance)
-                }
-                channelName.startsWith(PRESENCE_PREFIX) -> {
-                    val channel = _pusherInstance?.getPresenceChannel(channelName)
-                    if (channel == null || !channel.isSubscribed)
-                        _pusherInstance?.subscribePresence(channelName, FlutterPresenceChannelEventListener.instance)
-                }
-                else -> {
-                    val channel = _pusherInstance?.getChannel(channelName)
-                    if (channel == null || !channel.isSubscribed)
-                        _pusherInstance?.subscribe(channelName, FlutterChannelEventListener.instance)
-                }
-            }
+            _boundEvents.getOrPut(channelName) { mutableSetOf() }
+            val channel = findChannel(channelName)
+            if (channel == null || !channel.isSubscribed) subscribeTo(channelName)
 
             result.success(null)
         } catch (e: Exception) {
@@ -177,6 +236,8 @@ class PusherService : MChannel {
             val args = JSONObject(src);
             val channelName = args.getString("channelName")
 
+            _boundEvents.remove(channelName)
+            _authorizer?.forget(channelName)
             _pusherInstance?.unsubscribe(channelName)
 
             debugLog("Unsubscribed: $channelName")
@@ -197,6 +258,7 @@ class PusherService : MChannel {
             val args = JSONObject(src)
             val channelName: String = args.getString("channelName")
             val eventName: String = args.getString("eventName")
+            _boundEvents[channelName]?.add(eventName)
 
             when {
                 channelName.startsWith(PRIVATE_ENCRYPTED_PREFIX) -> {
@@ -232,6 +294,7 @@ class PusherService : MChannel {
             val args = JSONObject(src)
             val channelName: String = args.getString("channelName")
             val eventName: String = args.getString("eventName")
+            _boundEvents[channelName]?.remove(eventName)
 
             when {
                 channelName.startsWith(PRIVATE_ENCRYPTED_PREFIX) -> {
