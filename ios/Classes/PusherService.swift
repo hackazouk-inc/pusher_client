@@ -195,6 +195,8 @@ class PusherService: MChannel {
         _subscribedChannels.remove(channelName)
         _rejectedChannels.remove(channelName)
         _pusherInstance.unsubscribe(channelName)
+        // PusherSwift keeps a channel that isn't subscribed yet, so remove it here.
+        _pusherInstance.connection.channels.channels.removeValue(forKey: channelName)
         Utils.debugLog(msg: "Unsubscribed: \(channelName)")
         
         result(nil)
